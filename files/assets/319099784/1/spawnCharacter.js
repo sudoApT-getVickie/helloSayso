@@ -30,14 +30,17 @@ SpawnCharacter.prototype.initialize = function () {
         setTimeout(function () { canvas.focus(); }, 100);
     });
 
-    // Apply colors
     var renders = character.findComponents('render');
-    renders.forEach(function (renderComp, index) {
-        var mat = (index === 0) ? this.bodyMaterial.resource : this.weaponMaterial.resource;
-        renderComp.meshInstances.forEach(function (mi) {
-            mi.material = mat;
-        });
-    }, this);
+    if (renders[0] && this.bodyMaterial && this.bodyMaterial.resource) {
+        renders[0].meshInstances.forEach(function (meshInstance) {
+            meshInstance.material = this.bodyMaterial.resource;
+        }, this);
+    }
+    if (renders[1] && this.weaponMaterial && this.weaponMaterial.resource) {
+        renders[1].meshInstances.forEach(function (meshInstance) {
+            meshInstance.material = this.weaponMaterial.resource;
+        }, this);
+    }
 
     // State graph with ClimbUp set to loop: false so it plays once per Spacebar press
     character.addComponent('anim', { activate: true });
@@ -47,12 +50,12 @@ SpawnCharacter.prototype.initialize = function () {
             states: [
                 { name: 'START' },
                 { name: 'Idle', speed: 1, loop: true },
-                { name: 'Walk', speed: 1, loop: true },
-                { name: 'Run', speed: 1, loop: true },
                 { name: 'Angry', speed: 1, loop: true },
                 { name: 'ClimbUp', speed: 1, loop: false },
                 { name: 'Confused', speed: 1, loop: true },
-                { name: 'Consume', speed: 1, loop: true }
+                { name: 'Consume', speed: 1, loop: true },
+                { name: 'Walk', speed: 1, loop: true },
+                { name: 'Run', speed: 1, loop: true }
             ],
             transitions: [
                 { from: 'START', to: 'Idle' },
@@ -89,40 +92,79 @@ SpawnCharacter.prototype.setAnimState = function (newState) {
 SpawnCharacter.prototype.update = function (dt) {
     var kb = this.app.keyboard;
 
-    // Trigger ClimbUp when Spacebar is pressed (works while standing, walking, or running)
-    if (kb.wasPressed(pc.KEY_SPACE) && this.climbAnim) {
+    if (this.climbTimer > 0) {
+        this.climbTimer -= dt;
+        if (this.climbTimer <= 0) {
+            this.climbTimer = 0;
+            this.setAnimState(0);
+        } else {
+            return;
+        }
+    }
+
+    if (kb.wasPressed(pc.KEY_SPACE) && this.climbAnim && this.climbAnim.resource) {
         this.setAnimState(2);
         this.climbTimer = this.climbAnim.resource.duration || 1.2;
         return;
     }
 
-    // Wait for ClimbUp animation to finish before returning to normal movement
-    if (this.climbTimer > 0) {
-        this.climbTimer -= dt;
-        if (this.climbTimer  0) {
-                var aabb = rc.meshInstances[0].aabb;
+    var camera = this.app.root.findByName('Camera');
+    var forward = camera ? camera.forward.clone() : new pc.Vec3(0, 0, -1);
+    forward.y = 0;
+    if (forward.length() === 0) {
+        forward.set(0, 0, -1);
+    } else {
+        forward.normalize();
+    }
+
+    var right = new pc.Vec3(-forward.z, 0, forward.x);
+    var moveForward = (kb.isPressed(pc.KEY_W) || kb.isPressed(pc.KEY_UP) ? 1 : 0) -
+        (kb.isPressed(pc.KEY_S) || kb.isPressed(pc.KEY_DOWN) ? 1 : 0);
+    var moveRight = (kb.isPressed(pc.KEY_D) || kb.isPressed(pc.KEY_RIGHT) ? 1 : 0) -
+        (kb.isPressed(pc.KEY_A) || kb.isPressed(pc.KEY_LEFT) ? 1 : 0);
+    var dir = new pc.Vec3(
+        forward.x * moveForward + right.x * moveRight,
+        0,
+        forward.z * moveForward + right.z * moveRight
+    );
+
+    if (dir.length() > 0) {
+        dir.normalize();
+        var running = kb.isPressed(pc.KEY_SHIFT);
+        var speed = running ? this.runSpeed : this.walkSpeed;
+        this.setAnimState(running ? 6 : 5);
+
+        var pos = this.character.getPosition();
+        var nextX = pc.math.clamp(pos.x + dir.x * speed * dt, -14, 14);
+        var nextZ = pc.math.clamp(pos.z + dir.z * speed * dt, -14, 14);
+        var rockRenders = this.app.root.findComponents('render');
+
+        rockRenders.forEach(function (renderComponent) {
+            if (renderComponent.entity.name.indexOf('SM_Rocks') === -1) return;
+
+            renderComponent.meshInstances.forEach(function (meshInstance) {
+                var aabb = meshInstance.aabb;
+                if (!aabb) return;
+
                 var halfX = aabb.halfExtents.x + 0.35;
                 var halfZ = aabb.halfExtents.z + 0.35;
-                var cx = aabb.center.x;
-                var cz = aabb.center.z;
-
-                var dx = nextX - cx;
-                var dz = nextZ - cz;
+                var dx = nextX - aabb.center.x;
+                var dz = nextZ - aabb.center.z;
 
                 if (Math.abs(dx) < halfX && Math.abs(dz) < halfZ) {
                     var overlapX = halfX - Math.abs(dx);
                     var overlapZ = halfZ - Math.abs(dz);
                     if (overlapX < overlapZ) {
-                        nextX = cx + (dx >= 0 ? halfX : -halfX);
+                        nextX = aabb.center.x + (dx >= 0 ? halfX : -halfX);
                     } else {
-                        nextZ = cz + (dz >= 0 ? halfZ : -halfZ);
+                        nextZ = aabb.center.z + (dz >= 0 ? halfZ : -halfZ);
                     }
                 }
-            }
+            });
         });
 
-        pos.x = nextX;
-        pos.z = nextZ;
+        pos.x = pc.math.clamp(nextX, -14, 14);
+        pos.z = pc.math.clamp(nextZ, -14, 14);
         this.character.setPosition(pos);
 
         var targetAngle = Math.atan2(dir.x, dir.z) * pc.math.RAD_TO_DEG;
